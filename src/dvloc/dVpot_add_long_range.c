@@ -52,14 +52,14 @@ void dV_add_longrange(const ELPH_float* qpt, struct Lattice* lattice,
      * @param[in] eigVec      Phonon eigenvectors (shape: [nmodes, 3*natom]),
      *                        used to project onto modes. if NULL, will compute
      *                        the long range part in cart basis and add it them
-     * @param[out] Vlocr      Output array (shape: [nmodes, nffts_loc]) storing
+     * @param[out] dVscf      Output array (shape: [nmodes, nffts_loc]) storing
      * the real-space dVloc/dtau for each mode.
      * @param[in] commK       MPI communicator for parallel FFT grid
      * distribution.
      *
      * @note
      * - The q-point must be in fractional coordinates (range [-1, 1]).
-     * - Memory for `Vlocr` must be pre-allocated by the caller.
+     * - Memory for `dVscf` must be pre-allocated by the caller.
      * - Uses spline interpolation for Vloc(G) and includes a long-range Coulomb
      * correction.
      * - For 2D systems (`cutoff == '2'`), an analytic cutoff is applied to
@@ -237,5 +237,6 @@ void dV_add_longrange(const ELPH_float* qpt, struct Lattice* lattice,
     wfc_destroy_plan(&fft_plan);
     free(gvecs);
     free(VlocG);
+    free(Vlocr);
     ELPH_stop_clock("dV_longrange");
 }
