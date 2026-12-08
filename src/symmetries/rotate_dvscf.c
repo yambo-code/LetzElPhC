@@ -183,10 +183,6 @@ void rotate_dvscf(const ELPH_float* qpt, const ELPH_cmplx* dvscf_in,
             for (int xi = 0; xi < 3; ++xi)
             {
                 tmp_idxs_rot[xi] -= floor(tmp_idxs_rot[xi]);
-                // if there are any 0.9999999999, add a small tolerence and
-                // wrap again to [0,1).
-                tmp_idxs_rot[xi] -= floor(tmp_idxs_rot[xi] + ELPH_EPS);
-                tmp_idxs_rot[xi] -= ELPH_EPS;
                 tmp_idxs_rot[xi] *= fft_dims[xi];
 
                 ELPH_float tmp_diff = tmp_idxs_rot[xi] - rint(tmp_idxs_rot[xi]);
@@ -209,9 +205,9 @@ void rotate_dvscf(const ELPH_float* qpt, const ELPH_cmplx* dvscf_in,
             {
                 continue;
             }
-            ix = rint(tmp_idxs_rot[0]);
-            iy = rint(tmp_idxs_rot[1]);
-            iz = rint(tmp_idxs_rot[2]);
+            ix = (ND_int)rint(tmp_idxs_rot[0]) % fft_dims[0];
+            iy = (ND_int)rint(tmp_idxs_rot[1]) % fft_dims[1];
+            iz = (ND_int)rint(tmp_idxs_rot[2]) % fft_dims[2];
             rot_idx[i] = ix * Nyz + iy * fft_dims[2] + iz;
             if (rot_idx[i] >= nfft)
             {
@@ -265,6 +261,7 @@ void rotate_dvscf(const ELPH_float* qpt, const ELPH_cmplx* dvscf_in,
         // we need to do a spinor rotation
         ELPH_cmplx sumat[4];
         SU2mat(sym->Rmat, lattice->nspinor, false, sym->time_rev, sumat);
+        const ELPH_cmplx by_sign = sym->time_rev ? I : -I;
 
         for (ND_int imode = 0; imode < nmodes; ++imode)
         {
@@ -329,7 +326,7 @@ void rotate_dvscf(const ELPH_float* qpt, const ELPH_cmplx* dvscf_in,
                 {
                     dV0[i] = (M0 + M3) / 2.0;
                     dV1[i] = (M1 + M2) / 2.0;
-                    dV2[i] = -I * (M2 - M1) / 2.0;
+                    dV2[i] = by_sign * (M2 - M1) / 2.0;
                     dV3[i] = (M0 - M3) / 2.0;
                 }
             }
