@@ -248,6 +248,24 @@ int lsmr_solver(ND_int m, ND_int n,
         LSMR_vec_scale(n, v, 1.0 / alpha);
     }
 
+    // Early return if the initial guess is already exact (beta == 0,
+    // including normb == 0 with x == 0) or already optimal in least-squares
+    // sense (alpha == 0, i.e., A^T * (b - A*x) == 0).
+    if (beta == 0.0 || alpha == 0.0)
+    {
+        if (itn_out)
+        {
+            *itn_out = 0;
+        }
+        free(u);
+        free(v);
+        free(h);
+        free(hbar);
+        free(Ax);
+        free(Atu);
+        return 0;
+    }
+
     // Initialize variables for 1st iteration
     double zetabar = alpha * beta;
     double alphabar = alpha;
@@ -300,10 +318,14 @@ int lsmr_solver(ND_int m, ND_int n,
 
             alpha = LSMR_vec_norm(n, v);
 
-            if (alpha > 0)
+            if (alpha > 0.0)
             {
                 LSMR_vec_scale(n, v, 1.0 / alpha);
             }
+        }
+        else
+        {
+            alpha = 0.0;
         }
 
         // At this point, beta = beta_{k+1}, alpha = alpha_{k+1}.
@@ -390,21 +412,25 @@ int lsmr_solver(ND_int m, ND_int n,
             }
         }
 
-        // Test for convergence
-        if (itn % 10 == 0)
+        // Test for convergence every iteration (avoids drifting into
+        // nullspace on rank-deficient systems or stepping after beta == 0).
         {
             double normar = fabs(zetabar);
             double normx = LSMR_vec_norm(n, x);
 
             double max_val = (maxrbar > rhotemp) ? maxrbar : rhotemp;
             double min_val = (minrbar < rhotemp) ? minrbar : rhotemp;
-            double condA = max_val / min_val;
+            double condA = (min_val > 0.0) ? (max_val / min_val) : DBL_MAX;
 
-            double test1 = normr / normb;
+            bool have_normb = (normb > 0.0);
+            double test1 =
+                have_normb ? (normr / normb) : ((normr == 0.0) ? 0.0 : DBL_MAX);
             double test2 = normar / (normA * normr + eps);
             double test3 = 1.0 / (condA + eps);
-            double t1 = test1 / (1.0 + normA * normx / normb);
-            double rtol = btol + atol * normA * normx / normb;
+            double t1 =
+                have_normb ? (test1 / (1.0 + normA * normx / normb)) : test1;
+            double rtol =
+                have_normb ? (btol + atol * normA * normx / normb) : btol;
 
             bool stop = ((1.0 + test3 <= 1.0) || (1.0 + test2 <= 1.0) ||
                          (1.0 + t1 <= 1.0) || (test3 <= ctol) ||
@@ -417,7 +443,10 @@ int lsmr_solver(ND_int m, ND_int n,
         }
     }
 
-    *itn_out = itn;
+    if (itn_out)
+    {
+        *itn_out = itn;
+    }
 
     // Cleanup
     free(u);
