@@ -191,14 +191,26 @@ static int interpolation_input_handler(void* user, const char* section,
     else if (strcmp(name, "nq1") == 0)
     {
         inp->qgrid_fine[0] = atoll(value);
+        if (inp->qgrid_fine[0] < 1)
+        {
+            error_msg("nq1 must be >= 1.");
+        }
     }
     else if (strcmp(name, "nq2") == 0)
     {
         inp->qgrid_fine[1] = atoll(value);
+        if (inp->qgrid_fine[1] < 1)
+        {
+            error_msg("nq2 must be >= 1.");
+        }
     }
     else if (strcmp(name, "nq3") == 0)
     {
         inp->qgrid_fine[2] = atoll(value);
+        if (inp->qgrid_fine[2] < 1)
+        {
+            error_msg("nq3 must be >= 1.");
+        }
     }
     //
     else if (strcmp(name, "write_dVbare") == 0)

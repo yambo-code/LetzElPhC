@@ -285,7 +285,7 @@ void reciprocal_vecs(const ELPH_float* lat_vec, ELPH_float* restrict blat)
     result is multiplied with 2*pi
     */
     ELPH_float det = det3x3(lat_vec);
-    if (det < ELPH_EPS6)
+    if (fabs(det) < ELPH_EPS6)
     {
         error_msg("Inverting singular matrix");
     }
