@@ -206,14 +206,14 @@ void interpolation_driver(const char* ELPH_input_file,
         lattice->natom, lattice->atomic_pos, lattice->natom, &ws_vecs_dyn,
         &ws_degen_dyn);
     //
-    ND_int* ws_vecs_dvscf = NULL;
-    ND_int* ws_degen_dvscf = NULL;
-    ND_int n_ws_vecs_dvscf = 0;
+    struct dvscf_ws_data ws_dvscf;
+    init_dvscf_ws_table(&ws_dvscf);
     if (interpolate_dvscf)
     {
-        n_ws_vecs_dvscf = build_wigner_seitz_vectors(
-            q_grid_co, lattice->alat_vec, ELPH_EPS6, lattice->atomic_pos,
-            lattice->natom, NULL, 0, &ws_vecs_dvscf, &ws_degen_dvscf);
+        build_dvscf_ws_table(q_grid_co, lattice->fft_dims, lattice->nfftz_loc,
+                             lattice->nfftz_loc_shift, lattice->alat_vec,
+                             ELPH_EPS6, lattice->atomic_pos, lattice->natom,
+                             &ws_dvscf);
     }
     // find qBZ to fft grid indices
     ND_int* indices_q2fft = malloc(2 * phonon->nq_BZ * sizeof(*indices_q2fft));
@@ -816,9 +816,10 @@ void interpolation_driver(const char* ELPH_input_file,
             cwk_path_join(ph_save_interpolated, dvscf_dyn_name, read_buf,
                           sizeof(read_buf));
 
-            fft_R2q_dvscf(dVscfs_co, qpt_interpolate, q_grid_co, lattice->natom,
-                          dvscf_loc_len / lattice->nmodes, ws_vecs_dvscf,
-                          n_ws_vecs_dvscf, ws_degen_dvscf, dvscf_interpolated);
+            fft_R2q_dvscf(dVscfs_co, qpt_interpolate, q_grid_co,
+                          lattice->fft_dims, lattice->nfftz_loc,
+                          lattice->nfftz_loc_shift, lattice->natom,
+                          lattice->nmag, &ws_dvscf, dvscf_interpolated);
             //
             // remove e^iqr phase to make it lattice periodic
             multiply_eikr(dvscf_interpolated, qpt_interpolate, lattice,
@@ -1051,8 +1052,7 @@ void interpolation_driver(const char* ELPH_input_file,
 
     free(ph_freq_iq_interp);
 
-    free(ws_vecs_dvscf);
-    free(ws_degen_dvscf);
+    free_dvscf_ws_table(&ws_dvscf);
 
     free(ws_vecs_dyn);
     free(ws_degen_dyn);

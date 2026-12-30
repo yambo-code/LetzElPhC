@@ -126,6 +126,24 @@ struct kdres* kd_nearest_range3(struct kdtree* tree, double x, double y,
 struct kdres* kd_nearest_range3f(struct kdtree* tree, float x, float y, float z,
                                  float range);
 
+/* Zero-allocation nearest-neighbor search using caller-provided buffers.
+ * min_buf, max_buf (must be distinct), and optional pos_out must each have
+ * length >= tree->dim.
+ * Returns 1 if found, 0 if tree is empty or any required argument is invalid.
+ */
+int kd_nearest_buf(const struct kdtree* kd, const double* pos, double* pos_out,
+                   void** data_out, double* min_buf, double* max_buf);
+
+/* Zero-allocation range search writing up to max_res matches into
+ * caller-provided optional pos_out (length >= max_res * tree->dim) and
+ * data_out (length >= max_res).
+ * Returns total matching count (may exceed max_res so caller can grow and
+ * retry), or -1 on invalid arguments.
+ */
+int kd_nearest_range_buf(const struct kdtree* kd, const double* pos,
+                         double range, double* pos_out, void** data_out,
+                         int max_res);
+
 /* frees a result set returned by kd_nearest_range() */
 void kd_res_free(struct kdres* set);
 
