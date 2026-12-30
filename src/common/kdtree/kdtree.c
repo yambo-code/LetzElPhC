@@ -387,6 +387,105 @@ static void kd_nearest_i(struct kdnode* node, const double* pos,
     }
 }
 
+static void find_nearest_buf(const struct kdnode* node, const double* pos,
+                             double range, double range_sq, double* pos_out,
+                             void** data_out, int max_res, int* nfound, int dim)
+{
+    if (!node)
+    {
+        return;
+    }
+
+    double dist_sq = 0.0;
+    for (int i = 0; i < dim; ++i)
+    {
+        dist_sq += SQ(node->pos[i] - pos[i]);
+    }
+    if (dist_sq <= range_sq)
+    {
+        if (*nfound < max_res)
+        {
+            if (pos_out)
+            {
+                memcpy(pos_out + (size_t)(*nfound) * dim, node->pos,
+                       dim * sizeof(*pos_out));
+            }
+            if (data_out)
+            {
+                data_out[*nfound] = node->data;
+            }
+        }
+        ++(*nfound);
+    }
+
+    double dx = pos[node->dir] - node->pos[node->dir];
+    find_nearest_buf(dx < 0.0 ? node->left : node->right, pos, range, range_sq,
+                     pos_out, data_out, max_res, nfound, dim);
+    if (fabs(dx) <= range)
+    {
+        find_nearest_buf(dx < 0.0 ? node->right : node->left, pos, range,
+                         range_sq, pos_out, data_out, max_res, nfound, dim);
+    }
+}
+
+int kd_nearest_buf(const struct kdtree* kd, const double* pos, double* pos_out,
+                   void** data_out, double* min_buf, double* max_buf)
+{
+    if (!kd || kd->dim <= 0 || !kd->rect || !kd->root || !pos || !min_buf ||
+        !max_buf || min_buf == max_buf)
+    {
+        return 0;
+    }
+
+    int dim = kd->dim;
+    size_t sz = dim * sizeof(*min_buf);
+    memcpy(min_buf, kd->rect->min, sz);
+    memcpy(max_buf, kd->rect->max, sz);
+
+    struct kdhyperrect rect;
+    rect.dim = dim;
+    rect.min = min_buf;
+    rect.max = max_buf;
+
+    struct kdnode* result = kd->root;
+    double dist_sq = 0.0;
+    for (int i = 0; i < dim; ++i)
+    {
+        dist_sq += SQ(result->pos[i] - pos[i]);
+    }
+
+    kd_nearest_i(kd->root, pos, &result, &dist_sq, &rect);
+
+    if (pos_out)
+    {
+        memcpy(pos_out, result->pos, sz);
+    }
+    if (data_out)
+    {
+        *data_out = result->data;
+    }
+    return 1;
+}
+
+int kd_nearest_range_buf(const struct kdtree* kd, const double* pos,
+                         double range, double* pos_out, void** data_out,
+                         int max_res)
+{
+    if (!kd || kd->dim <= 0 || !pos || max_res < 0 || !(range >= 0.0))
+    {
+        return -1;
+    }
+    if (!kd->root)
+    {
+        return 0;
+    }
+
+    int nfound = 0;
+    find_nearest_buf(kd->root, pos, range, SQ(range), pos_out, data_out,
+                     max_res, &nfound, kd->dim);
+    return nfound;
+}
+
 struct kdres* kd_nearest(struct kdtree* kd, const double* pos)
 {
     struct kdhyperrect* rect;

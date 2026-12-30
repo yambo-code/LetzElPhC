@@ -8,6 +8,8 @@
 #include <complex.h>
 #include <ctype.h>
 #include <fftw3.h>
+#include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -163,76 +165,166 @@ void fft_R2q_dyn(const ELPH_cmplx* dataR, const ELPH_float* qpt_crys,
 }
 
 void fft_R2q_dvscf(const ELPH_cmplx* dataR, const ELPH_float* qpt_crys,
-                   const ND_int* qgrid, const ND_int natom, const ND_int nsets,
-                   const ND_int* ws_vecs, const ND_int nws,
-                   const ND_int* ws_degen, ELPH_cmplx* dataq)
+                   const ND_int* qgrid, const ND_int* fft_dims,
+                   const ND_int nfftz_loc, const ND_int nfftz_loc_shift,
+                   const ND_int natom, const ND_int nmag,
+                   const struct dvscf_ws_data* ws, ELPH_cmplx* dataq)
 {
-    // (Rx, Ry, Rz, nmodes, nsets)-> (nmodes, nsets)
-    // This is (N^2) fouier transform (slow one).
-    // G. Pizzi et al 2020 J. Phys.: Condens. Matter 32 165902
+    // (Rx, Ry, Rz, nmodes, nmag, nfft_loc) -> (nmodes, nmag, nfft_loc)
+    // Exact per-r supercell Wigner-Seitz interpolation using O(N_at*N_FFT +
+    // N_R) storage:
+    //   - one primitive WS_1 shift n_0(ia, r) per (ia, r)
+    //   - per-R_s candidate list of supercell vectors R_s + T' that can win
+    //     for any dr_0 = A*(r - tau_ia - n_0) in WS_1
+    //   - interior R_s (ncand == 1): single phase lookup P_cand[c_start]
+    //   - border R_s (ncand > 1): exact |dr_0 - A*(R_s + T')|^2 tie-averaging
     ELPH_start_clock("R2q dvscf invFFT");
     const ND_int qx = qgrid[0];
     const ND_int qy = qgrid[1];
     const ND_int qz = qgrid[2];
     const ND_int nRpts = qx * qy * qz;
+    const ND_int Gridyz = qy * qz;
 
+    const ND_int nfft_loc = fft_dims[0] * fft_dims[1] * nfftz_loc;
+    const ND_int FFTyz = fft_dims[1] * nfftz_loc;
     const ND_int nmodes = 3 * natom;
+    const ND_int nsets = nmag * nfft_loc;
 
-    // set the output buffer to 0;
-    //
+    const double inv_fx = 1.0 / fft_dims[0];
+    const double inv_fy = 1.0 / fft_dims[1];
+    const double inv_fz = 1.0 / fft_dims[2];
+    const double* lat = ws->lat_vecs;
+    const double eps = ws->eps;
+
+    // set the output buffer to 0
     for (ND_int i = 0; i < nmodes * nsets; ++i)
     {
         dataq[i] = 0.0;
     }
 
-    ND_int iws_vec = 0;
-    ND_int iws_vecs_degen = 1;
-    ELPH_cmplx eiqTR = 0.0;
-    // Do fourier interpolation
-    // See Eq. 47 of
-    // G. Pizzi et al 2020 J. Phys.: Condens. Matter 32 165902
-    ND_int Gridyz = qy * qz;
-    for (ND_int i = 0; i < nRpts; ++i)
-    {
-        ND_int Rx = i / Gridyz;
-        ND_int Ry = (i % Gridyz) / qgrid[2];
-        ND_int Rz = (i % Gridyz) % qgrid[2];
-        //
-        Rx = get_miller_idx(Rx, qgrid[0]);
-        Ry = get_miller_idx(Ry, qgrid[1]);
-        Rz = get_miller_idx(Rz, qgrid[2]);
+    // Precompute O(N_R) candidate phase table P_cand[c] = e^{2pi i q.(R_s +
+    // T')}
+    ELPH_cmplx* P_cand = malloc(ws->n_cands * sizeof(*P_cand));
+    CHECK_ALLOC(P_cand);
 
-        ELPH_float Rpt[3] = {Rx, Ry, Rz};
-        ELPH_cmplx eiqR = cexp(I * 2 * ELPH_PI * dot3_macro(qpt_crys, Rpt));
-        //
-        for (ND_int ia = 0; ia < natom; ++ia)
+    for (ND_int c = 0; c < ws->n_cands; ++c)
+    {
+        const ND_int* v = ws->cand_vecs + 3 * c;
+        ELPH_float dot_vq =
+            qpt_crys[0] * v[0] + qpt_crys[1] * v[1] + qpt_crys[2] * v[2];
+        P_cand[c] = cexp(I * 2 * ELPH_PI * dot_vq);
+    }
+
+    // One-atom scratch buffer for e^{2pi i q.n_0(ia, ir)}
+    ELPH_cmplx* eiqn_ia = malloc(nfft_loc * sizeof(*eiqn_ia));
+    CHECK_ALLOC(eiqn_ia);
+
+    // Reusable distance scratch buffer for border cells (ncand > 1)
+    double* d2_arr = NULL;
+    if (ws->max_cands > 1)
+    {
+        d2_arr = malloc(ws->max_cands * sizeof(*d2_arr));
+        CHECK_ALLOC(d2_arr);
+    }
+
+    for (ND_int ia = 0; ia < natom; ++ia)
+    {
+        const int* n0_ia = ws->n0_shifts + 3 * ia * nfft_loc;
+        const double* tc = ws->tau_crys + 3 * ia;
+
+        for (ND_int ir = 0; ir < nfft_loc; ++ir)
         {
-            iws_vecs_degen = ws_degen[i * natom + ia];
-            // compute \sum e^iqGr
-            eiqTR = 0.0;
-            for (ND_int ii = 0; ii < iws_vecs_degen; ++ii)
+            const int* n0 = n0_ia + 3 * ir;
+            ELPH_float dot_nq =
+                qpt_crys[0] * n0[0] + qpt_crys[1] * n0[1] + qpt_crys[2] * n0[2];
+            eiqn_ia[ir] = cexp(I * 2 * ELPH_PI * dot_nq);
+        }
+
+        ELPH_cmplx* dataq_ia = dataq + ia * 3 * nsets;
+        for (ND_int i = 0; i < nRpts; ++i)
+        {
+            const ND_int ix = i / Gridyz;
+            const ND_int iy = (i % Gridyz) / qz;
+            const ND_int iz = (i % Gridyz) % qz;
+            const ELPH_cmplx* dataR_i_ia =
+                dataR + (i * nmodes + ia * 3) * nsets;
+
+            for (ND_int ir = 0; ir < nfft_loc; ++ir)
             {
-                if (iws_vec >= nws)
+                const int* n0 = n0_ia + 3 * ir;
+                const ND_int ix_s = ((ix - n0[0]) % qx + qx) % qx;
+                const ND_int iy_s = ((iy - n0[1]) % qy + qy) % qy;
+                const ND_int iz_s = ((iz - n0[2]) % qz + qz) % qz;
+                const ND_int i_s = ix_s * Gridyz + iy_s * qz + iz_s;
+
+                const ND_int c_start = ws->cand_offsets[i_s];
+                const ND_int c_end = ws->cand_offsets[i_s + 1];
+                const ND_int ncand = c_end - c_start;
+
+                ELPH_cmplx eiqTR;
+                if (ncand == 1)
                 {
-                    error_msg("Wigner seitz vectors Out of bound.");
+                    eiqTR = eiqn_ia[ir] * P_cand[c_start];
                 }
-                ELPH_float dot_TRq = qpt_crys[0] * ws_vecs[3 * iws_vec] +
-                                     qpt_crys[1] * ws_vecs[3 * iws_vec + 1] +
-                                     qpt_crys[2] * ws_vecs[3 * iws_vec + 2];
-                eiqTR += cexp(I * 2 * ELPH_PI * dot_TRq);
-                ++iws_vec;
-            }
-            eiqTR *= eiqR;
-            eiqTR *= (1.0 / iws_vecs_degen);
-            //
-            ELPH_OMP_PAR_FOR_SIMD
-            for (ND_int isets = 0; isets < 3 * nsets; ++isets)
-            {
-                dataq[ia * 3 * nsets + isets] +=
-                    (eiqTR * dataR[(i * nmodes + ia * 3) * nsets + isets]);
+                else
+                {
+                    const ND_int r_ix = ir / FFTyz;
+                    const ND_int r_iy = (ir % FFTyz) / nfftz_loc;
+                    const ND_int r_iz =
+                        nfftz_loc_shift + (ir % FFTyz) % nfftz_loc;
+
+                    const double f0 = r_ix * inv_fx - tc[0] - n0[0];
+                    const double f1 = r_iy * inv_fy - tc[1] - n0[1];
+                    const double f2 = r_iz * inv_fz - tc[2] - n0[2];
+
+                    const double dr0 = lat[0] * f0 + lat[1] * f1 + lat[2] * f2;
+                    const double dr1 = lat[3] * f0 + lat[4] * f1 + lat[5] * f2;
+                    const double dr2 = lat[6] * f0 + lat[7] * f1 + lat[8] * f2;
+
+                    double d2_min = DBL_MAX;
+                    for (ND_int c = c_start; c < c_end; ++c)
+                    {
+                        const double* vc = ws->cand_cart + 3 * c;
+                        const double dx = dr0 - vc[0];
+                        const double dy = dr1 - vc[1];
+                        const double dz = dr2 - vc[2];
+                        const double d2 = dx * dx + dy * dy + dz * dz;
+                        d2_arr[c - c_start] = d2;
+                        if (d2 < d2_min)
+                        {
+                            d2_min = d2;
+                        }
+                    }
+
+                    const double d_min = sqrt(d2_min);
+                    const double d_cut = d_min + fabs(eps * d_min + 1e-8);
+                    const double d2_cut = d_cut * d_cut;
+
+                    ELPH_cmplx sum_P = 0.0;
+                    ND_int degen = 0;
+                    for (ND_int c = c_start; c < c_end; ++c)
+                    {
+                        if (d2_arr[c - c_start] <= d2_cut)
+                        {
+                            sum_P += P_cand[c];
+                            ++degen;
+                        }
+                    }
+                    eiqTR = eiqn_ia[ir] * sum_P * (1.0 / degen);
+                }
+
+                for (ND_int comp = 0; comp < 3 * nmag; ++comp)
+                {
+                    dataq_ia[comp * nfft_loc + ir] +=
+                        eiqTR * dataR_i_ia[comp * nfft_loc + ir];
+                }
             }
         }
     }
+
+    free(d2_arr);
+    free(eiqn_ia);
+    free(P_cand);
     ELPH_stop_clock("R2q dvscf invFFT");
     return;
 }
