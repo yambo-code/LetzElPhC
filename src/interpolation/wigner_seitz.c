@@ -26,10 +26,9 @@ static struct kdtree* setup_ws_tree(const ND_int* grid,
                                     const ELPH_float* lat_vecs,
                                     const ND_int ws_ssize);
 
-static ND_int get_ws_nearest_superlat(struct kdtree* tree, double* query_pnt,
-                                      const double eps, double* pts_buf,
-                                      ND_int max_pts, double* min_buf,
-                                      double* max_buf);
+static ND_int get_ws_nearest_superlat(const struct kdtree* tree,
+                                      const double* query_pnt, const double eps,
+                                      double* pts_buf, ND_int max_pts);
 
 ND_int build_wigner_seitz_vectors(const ND_int* grid,
                                   const ELPH_float* lat_vecs, double eps,
@@ -78,7 +77,6 @@ ND_int build_wigner_seitz_vectors(const ND_int* grid,
     tree_count = tree_count * tree_count * tree_count;
     double* pts_buf = malloc(3 * tree_count * sizeof(*pts_buf));
     CHECK_ALLOC(pts_buf);
-    double min_buf[3], max_buf[3];
     //
     //
     if (!rvec_m)
@@ -142,7 +140,7 @@ ND_int build_wigner_seitz_vectors(const ND_int* grid,
                 //
                 ND_int i_ws_found = get_ws_nearest_superlat(
                     tree, query_pnt, eps * query_norm2 + 1e-8, pts_buf,
-                    tree_count, min_buf, max_buf);
+                    tree_count);
                 if (0 == i_ws_found)
                 {
                     error_msg("No Wigner Seitz vector found.");
@@ -269,27 +267,37 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
         ws->lat_vecs[d] = lat_vecs[d];
     }
 
-    struct kdtree* tree = kd_create(3);
-    if (!tree)
-    {
-        error_msg("Building KD Tree for primitive Wigner seitz cell failed.");
-    }
+    size_t ws1_side = 2 * WS1_SEARCH_SIZE + 1;
+    size_t ws1_npts = ws1_side * ws1_side * ws1_side;
+    double* treepoints = malloc(3 * ws1_npts * sizeof(*treepoints));
+    CHECK_ALLOC(treepoints);
+
+    size_t ipt = 0;
     for (ND_int i = -WS1_SEARCH_SIZE; i <= WS1_SEARCH_SIZE; ++i)
     {
         for (ND_int j = -WS1_SEARCH_SIZE; j <= WS1_SEARCH_SIZE; ++j)
         {
             for (ND_int k = -WS1_SEARCH_SIZE; k <= WS1_SEARCH_SIZE; ++k)
             {
-                double treepoint[3];
-                treepoint[0] = ws->lat_vecs[0] * i + ws->lat_vecs[1] * j +
-                               ws->lat_vecs[2] * k;
-                treepoint[1] = ws->lat_vecs[3] * i + ws->lat_vecs[4] * j +
-                               ws->lat_vecs[5] * k;
-                treepoint[2] = ws->lat_vecs[6] * i + ws->lat_vecs[7] * j +
-                               ws->lat_vecs[8] * k;
-                kd_insert(tree, treepoint, NULL);
+                treepoints[3 * ipt + 0] = ws->lat_vecs[0] * i +
+                                          ws->lat_vecs[1] * j +
+                                          ws->lat_vecs[2] * k;
+                treepoints[3 * ipt + 1] = ws->lat_vecs[3] * i +
+                                          ws->lat_vecs[4] * j +
+                                          ws->lat_vecs[5] * k;
+                treepoints[3 * ipt + 2] = ws->lat_vecs[6] * i +
+                                          ws->lat_vecs[7] * j +
+                                          ws->lat_vecs[8] * k;
+                ++ipt;
             }
         }
+    }
+
+    struct kdtree* tree = kd_create(3, treepoints, ws1_npts);
+    free(treepoints);
+    if (!tree)
+    {
+        error_msg("Building KD Tree for primitive Wigner seitz cell failed.");
     }
 
     ELPH_float blat[9];
@@ -323,7 +331,6 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
     CHECK_ALLOC(n0_buf);
 
     double nearest_pos[3];
-    double min_buf[3], max_buf[3];
     double dr_max[3] = {0.0, 0.0, 0.0};
     double R_ws1 = 0.0;
 
@@ -360,8 +367,7 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
                            ws->lat_vecs[7] * frac_crys[1] +
                            ws->lat_vecs[8] * frac_crys[2];
 
-            if (!kd_nearest_buf(tree, query_pnt, nearest_pos, NULL, min_buf,
-                                max_buf))
+            if (!kd_nearest(tree, query_pnt, nearest_pos, NULL))
             {
                 error_msg("Nearest neighbor search failed.");
             }
@@ -613,12 +619,6 @@ static struct kdtree* setup_ws_tree(const ND_int* grid,
                                     const ND_int ws_ssize)
 {
     // build a kdree for superlattice search
-    struct kdtree* tree = kd_create(3);
-    if (!tree)
-    {
-        return tree;
-    }
-    //
     ELPH_float superlat_vecs[9];
     // a[:,i] are latvecs
     for (ND_int i = 0; i < 3; ++i)
@@ -629,31 +629,42 @@ static struct kdtree* setup_ws_tree(const ND_int* grid,
         }
     }
     //
+    size_t side = 2 * ws_ssize + 1;
+    size_t npts = side * side * side;
+    double* treepoints = malloc(3 * npts * sizeof(*treepoints));
+    if (!treepoints)
+    {
+        return NULL;
+    }
+
+    size_t ipt = 0;
     for (ND_int i = -ws_ssize; i < ws_ssize + 1; ++i)
     {
         for (ND_int j = -ws_ssize; j < ws_ssize + 1; ++j)
         {
             for (ND_int k = -ws_ssize; k < ws_ssize + 1; ++k)
             {
-                double treepoint[3];
-                treepoint[0] = superlat_vecs[0] * i + superlat_vecs[1] * j +
-                               superlat_vecs[2] * k;
-                treepoint[1] = superlat_vecs[3] * i + superlat_vecs[4] * j +
-                               superlat_vecs[5] * k;
-                treepoint[2] = superlat_vecs[6] * i + superlat_vecs[7] * j +
-                               superlat_vecs[8] * k;
-                //
-                kd_insert(tree, treepoint, NULL);
+                treepoints[3 * ipt + 0] = superlat_vecs[0] * i +
+                                          superlat_vecs[1] * j +
+                                          superlat_vecs[2] * k;
+                treepoints[3 * ipt + 1] = superlat_vecs[3] * i +
+                                          superlat_vecs[4] * j +
+                                          superlat_vecs[5] * k;
+                treepoints[3 * ipt + 2] = superlat_vecs[6] * i +
+                                          superlat_vecs[7] * j +
+                                          superlat_vecs[8] * k;
+                ++ipt;
             }
         }
     }
     //
+    struct kdtree* tree = kd_create(3, treepoints, npts);
+    free(treepoints);
     return tree;
 }
-static ND_int get_ws_nearest_superlat(struct kdtree* tree, double* query_pnt,
-                                      const double eps, double* pts_buf,
-                                      ND_int max_pts, double* min_buf,
-                                      double* max_buf)
+static ND_int get_ws_nearest_superlat(const struct kdtree* tree,
+                                      const double* query_pnt, const double eps,
+                                      double* pts_buf, ND_int max_pts)
 {
     // here we assume that the user gives
     // enough buffer to the function.
@@ -671,7 +682,7 @@ static ND_int get_ws_nearest_superlat(struct kdtree* tree, double* query_pnt,
     }
     // first get the nearest neighbour.
     double nearest_pos[3];
-    if (!kd_nearest_buf(tree, query_pnt, nearest_pos, NULL, min_buf, max_buf))
+    if (!kd_nearest(tree, query_pnt, nearest_pos, NULL))
     {
         error_msg("Nearest neighbor search failed");
     }
@@ -684,8 +695,8 @@ static ND_int get_ws_nearest_superlat(struct kdtree* tree, double* query_pnt,
     // NM : we add a small absoulte tolerance so to protect eps being 0
 
     // now find all within radius
-    ND_int Nfound = kd_nearest_range_buf(
-        tree, query_pnt, nearest_dist + fabs(eps), pts_buf, NULL, max_pts);
+    ND_int Nfound = kd_nearest_range(tree, query_pnt, nearest_dist + fabs(eps),
+                                     pts_buf, NULL, max_pts);
     if (Nfound < 0 || Nfound > max_pts)
     {
         error_msg("Cannot find wigner seitz vectors.");
