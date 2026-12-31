@@ -24,6 +24,18 @@ struct kdtree
     int root;
 };
 
+static int pos_is_finite(const double* pos, size_t dim)
+{
+    for (size_t i = 0; i < dim; ++i)
+    {
+        if (!isfinite(pos[i]))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static size_t pick_axis(const size_t* idx, size_t n, const double* pts,
                         size_t dim)
 {
@@ -239,6 +251,14 @@ struct kdtree* kd_create(int k, const double* data, size_t ndata)
         return NULL;
     }
 
+    for (size_t i = 0; i < ndata * dim; ++i)
+    {
+        if (!isfinite(data[i]))
+        {
+            return NULL;
+        }
+    }
+
     struct kdtree* tree = calloc(1, sizeof(*tree));
     if (!tree)
     {
@@ -292,18 +312,24 @@ void kd_free(struct kdtree* tree)
 int kd_nearest(const struct kdtree* kd, const double* pos, double* pos_out,
                size_t* idx_out)
 {
-    if (!kd || kd->dim == 0 || !pos || kd->root < 0)
+    if (!kd || kd->dim == 0 || !pos || kd->root < 0 ||
+        !pos_is_finite(pos, kd->dim))
     {
         return 0;
     }
 
-    int best_idx = -1;
-    double best_dist_sq = INFINITY;
-    nearest_rec(kd, kd->root, pos, &best_idx, &best_dist_sq);
-
-    if (best_idx < 0)
+    int best_idx = kd->root;
+    const double* rpos = kd->pts + best_idx * kd->dim;
+    double best_dist_sq = 0.0;
+    for (size_t i = 0; i < kd->dim; ++i)
     {
-        return 0;
+        double diff = rpos[i] - pos[i];
+        best_dist_sq += diff * diff;
+    }
+
+    if (best_dist_sq > 0.0)
+    {
+        nearest_rec(kd, kd->root, pos, &best_idx, &best_dist_sq);
     }
 
     if (pos_out)
@@ -321,7 +347,8 @@ int kd_nearest(const struct kdtree* kd, const double* pos, double* pos_out,
 int kd_nearest_range(const struct kdtree* kd, const double* pos, double range,
                      double* pos_out, size_t* idx_out, int max_res)
 {
-    if (!kd || kd->dim == 0 || !pos || max_res < 0 || !(range >= 0.0))
+    if (!kd || kd->dim == 0 || !pos || max_res < 0 || !(range >= 0.0) ||
+        !pos_is_finite(pos, kd->dim))
     {
         return -1;
     }
