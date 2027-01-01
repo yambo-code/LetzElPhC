@@ -312,7 +312,7 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
     blat[5] = lat[6] * lat[1] - lat[0] * lat[7];
     blat[8] = lat[0] * lat[4] - lat[3] * lat[1];
     const double det = lat[0] * blat[0] + lat[3] * blat[3] + lat[6] * blat[6];
-    if (fabs(det) < 1e-30)
+    if (fabs(det) < 1e-6)
     {
         error_msg("Singular lattice vectors in build_dvscf_ws_table.");
     }
