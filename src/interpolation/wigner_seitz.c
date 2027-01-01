@@ -300,11 +300,26 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
         error_msg("Building KD Tree for primitive Wigner seitz cell failed.");
     }
 
-    ELPH_float blat[9];
-    reciprocal_vecs(lat_vecs, blat);
+    const double* lat = ws->lat_vecs;
+    double blat[9];
+    blat[0] = lat[4] * lat[8] - lat[7] * lat[5];
+    blat[3] = lat[7] * lat[2] - lat[1] * lat[8];
+    blat[6] = lat[1] * lat[5] - lat[4] * lat[2];
+    blat[1] = lat[5] * lat[6] - lat[8] * lat[3];
+    blat[4] = lat[8] * lat[0] - lat[2] * lat[6];
+    blat[7] = lat[2] * lat[3] - lat[5] * lat[0];
+    blat[2] = lat[3] * lat[7] - lat[6] * lat[4];
+    blat[5] = lat[6] * lat[1] - lat[0] * lat[7];
+    blat[8] = lat[0] * lat[4] - lat[3] * lat[1];
+    const double det = lat[0] * blat[0] + lat[3] * blat[3] + lat[6] * blat[6];
+    if (fabs(det) < 1e-6)
+    {
+        error_msg("Singular lattice vectors in build_dvscf_ws_table.");
+    }
+    const double inv_det = 1.0 / det;
     for (ND_int xi = 0; xi < 9; ++xi)
     {
-        blat[xi] /= (2 * ELPH_PI);
+        blat[xi] *= inv_det;
     }
 
     double* tau_crys = malloc(3 * natom * sizeof(*tau_crys));
@@ -327,8 +342,12 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
     const double inv_fy = 1.0 / fft_dims[1];
     const double inv_fz = 1.0 / fft_dims[2];
 
-    int* n0_buf = malloc(3 * n_entries * sizeof(*n0_buf));
-    CHECK_ALLOC(n0_buf);
+    int* n0_buf = NULL;
+    if (n_entries > 0)
+    {
+        n0_buf = malloc(3 * n_entries * sizeof(*n0_buf));
+        CHECK_ALLOC(n0_buf);
+    }
 
     double nearest_pos[3];
     double dr_max[3] = {0.0, 0.0, 0.0};
@@ -444,148 +463,184 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
 
     ND_int n_cands = 0;
     ND_int max_cands = 0;
-    const double* lat = ws->lat_vecs;
 
-    for (ND_int search = 3; search <= 12; search *= 2)
+    double B_norm[3];
+    for (ND_int d = 0; d < 3; ++d)
     {
-        bool hit_shell = false;
-        n_cands = 0;
-        max_cands = 0;
+        const double bx = blat[0 * 3 + d];
+        const double by = blat[1 * 3 + d];
+        const double bz = blat[2 * 3 + d];
+        B_norm[d] = sqrt(bx * bx + by * by + bz * bz) * (1.0 + 1e-6) / qgrid[d];
+    }
 
-        for (ND_int i = 0; i < nRpts; ++i)
+    for (ND_int i = 0; i < nRpts; ++i)
+    {
+        cand_offsets[i] = n_cands;
+        const ND_int Rx = get_miller_idx(i / Gridyz, qx);
+        const ND_int Ry = get_miller_idx((i % Gridyz) / qz, qy);
+        const ND_int Rz = get_miller_idx((i % Gridyz) % qz, qz);
+        const double center[3] = {-(double)Rx / qx, -(double)Ry / qy,
+                                  -(double)Rz / qz};
+
+        // First find closest supercell image v_0 to the origin
+        double v0_2 = DBL_MAX;
+        double v0[3] = {0.0, 0.0, 0.0};
+        for (ND_int mx = -1; mx <= 1; ++mx)
         {
-            cand_offsets[i] = n_cands;
-            const ND_int Rx = get_miller_idx(i / Gridyz, qx);
-            const ND_int Ry = get_miller_idx((i % Gridyz) / qz, qy);
-            const ND_int Rz = get_miller_idx((i % Gridyz) % qz, qz);
-
-            // First find closest supercell image v_0 to the origin
-            double v0_2 = DBL_MAX;
-            double v0[3] = {0.0, 0.0, 0.0};
-            for (ND_int mx = -search; mx <= search; ++mx)
+            const ND_int vx = Rx + mx * qx;
+            for (ND_int my = -1; my <= 1; ++my)
             {
-                const ND_int vx = Rx + mx * qx;
-                for (ND_int my = -search; my <= search; ++my)
+                const ND_int vy = Ry + my * qy;
+                for (ND_int mz = -1; mz <= 1; ++mz)
                 {
-                    const ND_int vy = Ry + my * qy;
-                    for (ND_int mz = -search; mz <= search; ++mz)
+                    const ND_int vz = Rz + mz * qz;
+                    const double cx = lat[0] * vx + lat[1] * vy + lat[2] * vz;
+                    const double cy = lat[3] * vx + lat[4] * vy + lat[5] * vz;
+                    const double cz = lat[6] * vx + lat[7] * vy + lat[8] * vz;
+                    const double v2 = cx * cx + cy * cy + cz * cz;
+                    if (v2 < v0_2)
                     {
-                        const ND_int vz = Rz + mz * qz;
-                        const double cx =
-                            lat[0] * vx + lat[1] * vy + lat[2] * vz;
-                        const double cy =
-                            lat[3] * vx + lat[4] * vy + lat[5] * vz;
-                        const double cz =
-                            lat[6] * vx + lat[7] * vy + lat[8] * vz;
-                        const double v2 = cx * cx + cy * cy + cz * cz;
-                        if (v2 < v0_2)
+                        v0_2 = v2;
+                        v0[0] = cx;
+                        v0[1] = cy;
+                        v0[2] = cz;
+                    }
+                }
+            }
+        }
+
+        const double R0 = sqrt(v0_2);
+        if (R0 > 0.0)
+        {
+            ND_int m0_lo[3], m0_hi[3];
+            bool need_expand = false;
+            for (ND_int d = 0; d < 3; ++d)
+            {
+                const double half = B_norm[d] * R0;
+                m0_lo[d] = (ND_int)floor(center[d] - half - 1e-9);
+                m0_hi[d] = (ND_int)ceil(center[d] + half + 1e-9);
+                if (m0_lo[d] < -1 || m0_hi[d] > 1)
+                {
+                    need_expand = true;
+                }
+            }
+            if (need_expand)
+            {
+                for (ND_int mx = m0_lo[0]; mx <= m0_hi[0]; ++mx)
+                {
+                    const ND_int vx = Rx + mx * qx;
+                    for (ND_int my = m0_lo[1]; my <= m0_hi[1]; ++my)
+                    {
+                        const ND_int vy = Ry + my * qy;
+                        for (ND_int mz = m0_lo[2]; mz <= m0_hi[2]; ++mz)
                         {
-                            v0_2 = v2;
-                            v0[0] = cx;
-                            v0[1] = cy;
-                            v0[2] = cz;
+                            const ND_int vz = Rz + mz * qz;
+                            const double cx =
+                                lat[0] * vx + lat[1] * vy + lat[2] * vz;
+                            const double cy =
+                                lat[3] * vx + lat[4] * vy + lat[5] * vz;
+                            const double cz =
+                                lat[6] * vx + lat[7] * vy + lat[8] * vz;
+                            const double v2 = cx * cx + cy * cy + cz * cz;
+                            if (v2 < v0_2)
+                            {
+                                v0_2 = v2;
+                                v0[0] = cx;
+                                v0[1] = cy;
+                                v0[2] = cz;
+                            }
                         }
                     }
                 }
             }
+        }
 
-            const double v0_norm = sqrt(v0_2);
-            const double t_max = fabs(eps * (v0_norm + R_ws1) + 1e-8);
-            const double rhs =
-                2.0 * t_max * (v0_norm + R_ws1) + t_max * t_max + 1e-12;
+        const double v0_norm = sqrt(v0_2);
+        const double t_max = fabs(eps) * (v0_norm + R_ws1) + 1e-8;
+        const double rhs =
+            2.0 * t_max * (v0_norm + R_ws1) + t_max * t_max + 1e-12;
+        const double R_max =
+            R_ws1 + sqrt((v0_norm + R_ws1) * (v0_norm + R_ws1) + rhs);
 
-            // Keep every v = R_s + T' that can tie or beat v_0 for any valid
-            // dr_0
-            ND_int found_i = 0;
-            for (ND_int mx = -search; mx <= search; ++mx)
+        ND_int m_lo[3], m_hi[3];
+        for (ND_int d = 0; d < 3; ++d)
+        {
+            const double half = B_norm[d] * R_max;
+            m_lo[d] = (ND_int)floor(center[d] - half - 1e-9);
+            m_hi[d] = (ND_int)ceil(center[d] + half + 1e-9);
+        }
+
+        // Keep every v = R_s + T' that can tie or beat v_0 for any valid
+        // dr_0
+        ND_int found_i = 0;
+        for (ND_int mx = m_lo[0]; mx <= m_hi[0]; ++mx)
+        {
+            const ND_int vx = Rx + mx * qx;
+            for (ND_int my = m_lo[1]; my <= m_hi[1]; ++my)
             {
-                const ND_int vx = Rx + mx * qx;
-                const bool on_mx = (mx == -search || mx == search);
-                for (ND_int my = -search; my <= search; ++my)
+                const ND_int vy = Ry + my * qy;
+                for (ND_int mz = m_lo[2]; mz <= m_hi[2]; ++mz)
                 {
-                    const ND_int vy = Ry + my * qy;
-                    const bool on_mxy =
-                        on_mx || (my == -search || my == search);
-                    for (ND_int mz = -search; mz <= search; ++mz)
+                    const ND_int vz = Rz + mz * qz;
+                    const double cx = lat[0] * vx + lat[1] * vy + lat[2] * vz;
+                    const double cy = lat[3] * vx + lat[4] * vy + lat[5] * vz;
+                    const double cz = lat[6] * vx + lat[7] * vy + lat[8] * vz;
+                    const double v2 = cx * cx + cy * cy + cz * cz;
+
+                    const double ux = cx - v0[0];
+                    const double uy = cy - v0[1];
+                    const double uz = cz - v0[2];
+                    const double u_norm = sqrt(ux * ux + uy * uy + uz * uz);
+                    const double s_box = dr_max[0] * fabs(ux) +
+                                         dr_max[1] * fabs(uy) +
+                                         dr_max[2] * fabs(uz);
+                    const double s_sph = R_ws1 * u_norm;
+                    const double s_bound = MIN(s_box, s_sph);
+
+                    if (v2 - v0_2 - 2.0 * s_bound <= rhs)
                     {
-                        const ND_int vz = Rz + mz * qz;
-                        const double cx =
-                            lat[0] * vx + lat[1] * vy + lat[2] * vz;
-                        const double cy =
-                            lat[3] * vx + lat[4] * vy + lat[5] * vz;
-                        const double cz =
-                            lat[6] * vx + lat[7] * vy + lat[8] * vz;
-                        const double v2 = cx * cx + cy * cy + cz * cz;
-
-                        const double ux = cx - v0[0];
-                        const double uy = cy - v0[1];
-                        const double uz = cz - v0[2];
-                        const double u_norm = sqrt(ux * ux + uy * uy + uz * uz);
-                        const double s_box = dr_max[0] * fabs(ux) +
-                                             dr_max[1] * fabs(uy) +
-                                             dr_max[2] * fabs(uz);
-                        const double s_sph = R_ws1 * u_norm;
-                        const double s_bound = MIN(s_box, s_sph);
-
-                        if (v2 - v0_2 - 2.0 * s_bound <= rhs)
+                        if (n_cands + 1 > cand_cap)
                         {
-                            if (on_mxy || mz == -search || mz == search)
+                            cand_cap *= 2;
+                            ND_int* rv = realloc(
+                                cand_vecs, 3 * cand_cap * sizeof(*cand_vecs));
+                            if (!rv)
                             {
-                                hit_shell = true;
+                                free(cand_vecs);
                             }
-                            if (n_cands + 1 > cand_cap)
+                            CHECK_ALLOC(rv);
+                            cand_vecs = rv;
+                            double* rc = realloc(
+                                cand_cart, 3 * cand_cap * sizeof(*cand_cart));
+                            if (!rc)
                             {
-                                cand_cap *= 2;
-                                ND_int* rv =
-                                    realloc(cand_vecs,
-                                            3 * cand_cap * sizeof(*cand_vecs));
-                                if (!rv)
-                                {
-                                    free(cand_vecs);
-                                }
-                                CHECK_ALLOC(rv);
-                                cand_vecs = rv;
-                                double* rc =
-                                    realloc(cand_cart,
-                                            3 * cand_cap * sizeof(*cand_cart));
-                                if (!rc)
-                                {
-                                    free(cand_cart);
-                                }
-                                CHECK_ALLOC(rc);
-                                cand_cart = rc;
+                                free(cand_cart);
                             }
-                            cand_vecs[3 * n_cands + 0] = vx;
-                            cand_vecs[3 * n_cands + 1] = vy;
-                            cand_vecs[3 * n_cands + 2] = vz;
-                            cand_cart[3 * n_cands + 0] = cx;
-                            cand_cart[3 * n_cands + 1] = cy;
-                            cand_cart[3 * n_cands + 2] = cz;
-                            ++n_cands;
-                            ++found_i;
+                            CHECK_ALLOC(rc);
+                            cand_cart = rc;
                         }
+                        cand_vecs[3 * n_cands + 0] = vx;
+                        cand_vecs[3 * n_cands + 1] = vy;
+                        cand_vecs[3 * n_cands + 2] = vz;
+                        cand_cart[3 * n_cands + 0] = cx;
+                        cand_cart[3 * n_cands + 1] = cy;
+                        cand_cart[3 * n_cands + 2] = cz;
+                        ++n_cands;
+                        ++found_i;
                     }
                 }
             }
-            if (found_i == 0)
-            {
-                error_msg("No supercell WS candidate found.");
-            }
-            if (found_i > max_cands)
-            {
-                max_cands = found_i;
-            }
         }
-        cand_offsets[nRpts] = n_cands;
-        if (!hit_shell)
+        if (found_i == 0)
         {
-            break;
+            error_msg("No supercell WS candidate found.");
         }
-        if (search == 12)
+        if (found_i > max_cands)
         {
-            error_msg("Supercell WS candidate search did not converge.");
+            max_cands = found_i;
         }
     }
+    cand_offsets[nRpts] = n_cands;
 
     if (n_cands > 0)
     {
