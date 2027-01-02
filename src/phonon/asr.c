@@ -65,7 +65,7 @@ static inline void update_fc_Amat_entry(const int mode, const double* x,
 
 static inline ND_int get_fc_index(const struct ASR_Context* ctx,
                                   const ND_int iig, const bool process_R,
-                                  const bool is_gamma, const ND_int ia,
+                                  const bool is_self_inv, const ND_int ia,
                                   const ND_int alpha, const ND_int ja,
                                   const ND_int beta);
 
@@ -238,7 +238,7 @@ void apply_acoustic_sum_rule_born_charges(enum asr_kind mode, ELPH_float* Zborn,
 
         int status =
             lsmr_solver(dim_Z, nconstraints, born_matvec, &ctx, Z_real, 0.0,
-                        1e-12, 1e-12, 1e14, nconstraints * 5, lambda, &itn);
+                        1e-12, 1e-12, 1e8, nconstraints * 5, lambda, &itn);
 
         if (status != 0 && status != 1 && status != 2)
         {
@@ -377,18 +377,33 @@ void apply_acoustic_sum_rule_fc(enum asr_kind mode, const ND_int* qgrid,
             frc_real[i + iig_tmp * nmodes * nmodes] =
                 creal(frc[i + ig * nmodes * nmodes]);
         }
-        ++iig_tmp;
-    }
-    // Enforce Symmetry at Gamma point (R=0)
-    // We zero out the upper triangle so the solver treats it as
-    // dependent/zero. We average (lower+upper)/2 into lower triangle.
-    // now frc
-    for (ND_int i = 0; i < nmodes; ++i)
-    {
-        for (ND_int j = 0; j < i; ++j)
+
+        // Enforce symmetry at all self-inverse points (R = -R mod N,
+        // including Gamma). Average (lower+upper)/2 into lower triangle and
+        // zero out the upper triangle so the solver treats it as
+        // dependent/zero.
+        ND_int Rx = ig / Gridyz;
+        ND_int Ry = (ig % Gridyz) / qgrid[2];
+        ND_int Rz = (ig % Gridyz) % qgrid[2];
+        ND_int mRx = (qgrid[0] - Rx) % qgrid[0];
+        ND_int mRy = (qgrid[1] - Ry) % qgrid[1];
+        ND_int mRz = (qgrid[2] - Rz) % qgrid[2];
+        ND_int mig = mRz + mRy * qgrid[2] + mRx * Gridyz;
+        if (ig == mig)
         {
-            frc_real[j * nmodes + i] = 0.0;
+            ND_int off = iig_tmp * nmodes * nmodes;
+            for (ND_int i = 0; i < nmodes; ++i)
+            {
+                for (ND_int j = 0; j < i; ++j)
+                {
+                    double avg = 0.5 * (frc_real[off + i * nmodes + j] +
+                                        frc_real[off + j * nmodes + i]);
+                    frc_real[off + i * nmodes + j] = avg;
+                    frc_real[off + j * nmodes + i] = 0.0;
+                }
+            }
         }
+        ++iig_tmp;
     }
 
     // 3. Setup Implicit Context
@@ -434,7 +449,7 @@ void apply_acoustic_sum_rule_fc(enum asr_kind mode, const ND_int* qgrid,
     ND_int itn = 0;
     int status =
         lsmr_solver(frc_size, nconstraints, asr_matvec, &ctx, frc_real, 0.0,
-                    1e-12, 1e-12, 1e14, nconstraints * 5, lambda, &itn);
+                    1e-12, 1e-12, 1e8, nconstraints * 5, lambda, &itn);
 
     if (status != 0 && status != 1 && status != 2)
     {
@@ -493,14 +508,18 @@ void apply_acoustic_sum_rule_fc(enum asr_kind mode, const ND_int* qgrid,
                 }
             }
         }
-    }
-
-    // Symmetrization at Gamma point
-    for (ND_int i = 0; i < nmodes; ++i)
-    {
-        for (ND_int j = 0; j < i; ++j)
+        // Symmetrization at all self-inverse points (R = -R mod N, including
+        // Gamma)
+        if (ig == mig)
         {
-            frc[j * nmodes + i] = frc[i * nmodes + j];
+            ND_int off = ig * nmodes * nmodes;
+            for (ND_int i = 0; i < nmodes; ++i)
+            {
+                for (ND_int j = 0; j < i; ++j)
+                {
+                    frc[off + j * nmodes + i] = frc[off + i * nmodes + j];
+                }
+            }
         }
     }
 
@@ -597,12 +616,16 @@ static void asr_matvec(const int mode, const double* restrict x,
     {
         ND_int iig = ctx->grid_map[ig];
         bool process_R = ctx->do_grid[ig];
-        bool is_gamma = (ig == 0);
 
         // Miller indices
         ND_int Rx = ig / Gridyz;
         ND_int Ry = (ig % Gridyz) / qgrid[2];
         ND_int Rz = (ig % Gridyz) % qgrid[2];
+        ND_int mRx = (qgrid[0] - Rx) % qgrid[0];
+        ND_int mRy = (qgrid[1] - Ry) % qgrid[1];
+        ND_int mRz = (qgrid[2] - Rz) % qgrid[2];
+        ND_int mig = mRz + mRy * qgrid[2] + mRx * Gridyz;
+        bool is_self_inv = (ig == mig);
         ND_int mx = get_miller_idx(Rx, qgrid[0]);
         ND_int my = get_miller_idx(Ry, qgrid[1]);
         ND_int mz = get_miller_idx(Rz, qgrid[2]);
@@ -630,8 +653,8 @@ static void asr_matvec(const int mode, const double* restrict x,
                         {
                             // Get index for Phi(ia, alpha, ja, beta)
                             ND_int idx_phi =
-                                get_fc_index(ctx, iig, process_R, is_gamma, ia,
-                                             alpha, ja, beta);
+                                get_fc_index(ctx, iig, process_R, is_self_inv,
+                                             ia, alpha, ja, beta);
 
                             // Constraint index: T(ia, alpha, beta)
                             ND_int idx_constr = 9 * ia + 3 * alpha + beta;
@@ -685,15 +708,15 @@ static void asr_matvec(const int mode, const double* restrict x,
 
                             // Term 1: Phi(ia, alpha, ja, beta)
                             ND_int idx_phi1 =
-                                get_fc_index(ctx, iig, process_R, is_gamma, ia,
-                                             alpha, ja, beta);
+                                get_fc_index(ctx, iig, process_R, is_self_inv,
+                                             ia, alpha, ja, beta);
                             update_fc_Amat_entry(mode, x, y, idx_constr,
                                                  idx_phi1, val1);
 
                             // Term 2: Phi(ia, alpha, ja, gamma)
                             ND_int idx_phi2 =
-                                get_fc_index(ctx, iig, process_R, is_gamma, ia,
-                                             alpha, ja, gamma);
+                                get_fc_index(ctx, iig, process_R, is_self_inv,
+                                             ia, alpha, ja, gamma);
                             update_fc_Amat_entry(mode, x, y, idx_constr,
                                                  idx_phi2, val2);
                         }
@@ -724,16 +747,16 @@ static void asr_matvec(const int mode, const double* restrict x,
                                             tau_Rij[beta];
 
                                 // Term 1: Phi(ia, alpha, ja, beta)
-                                ND_int idx_phi1 =
-                                    get_fc_index(ctx, iig, process_R, is_gamma,
-                                                 ia, alpha, ja, beta);
+                                ND_int idx_phi1 = get_fc_index(
+                                    ctx, iig, process_R, is_self_inv, ia, alpha,
+                                    ja, beta);
                                 update_fc_Amat_entry(mode, x, y, idx_constr,
                                                      idx_phi1, v1);
 
                                 // Term 2: Phi(ia, gamma, ja, delta)
-                                ND_int idx_phi2 =
-                                    get_fc_index(ctx, iig, process_R, is_gamma,
-                                                 ia, gamma, ja, delta);
+                                ND_int idx_phi2 = get_fc_index(
+                                    ctx, iig, process_R, is_self_inv, ia, gamma,
+                                    ja, delta);
                                 update_fc_Amat_entry(mode, x, y, idx_constr,
                                                      idx_phi2, v2);
                             }
@@ -749,13 +772,13 @@ static void asr_matvec(const int mode, const double* restrict x,
 //
 static inline ND_int get_fc_index(const struct ASR_Context* ctx,
                                   const ND_int iig, const bool process_R,
-                                  const bool is_gamma, const ND_int ia,
+                                  const bool is_self_inv, const ND_int ia,
                                   const ND_int alpha, const ND_int ja,
                                   const ND_int beta)
 {
     /**
      * @brief Calculates the flat index in the Force Constant vector.
-     * Handles the logic for -R mapping and Gamma point triangular storage.
+     * Handles the logic for -R mapping and self-inverse triangular storage.
      */
     ND_int r_im, r_jm;
 
@@ -772,10 +795,10 @@ static inline ND_int get_fc_index(const struct ASR_Context* ctx,
         r_jm = 3 * ia + alpha;
     }
 
-    // Gamma Point Symmetry Enforcment:
-    // We only store the lower triangle (j <= i) at Gamma.
-    // If the logical request asks for upper, we swap to lower.
-    if (is_gamma && r_jm > r_im)
+    // Symmetry enforcement at all self-inverse points (R = -R mod N,
+    // including Gamma): only store the lower triangle (j <= i). If the logical
+    // request asks for upper, swap to lower.
+    if (is_self_inv && r_jm > r_im)
     {
         ND_int tmp = r_im;
         r_im = r_jm;
