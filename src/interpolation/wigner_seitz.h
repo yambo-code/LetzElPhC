@@ -4,8 +4,8 @@
 
 struct dvscf_ws_data
 {
-    int* n0_shifts;          // (natom * nfft_loc, 3) single WS_1 shift n_0(ia, r)
-    ELPH_float* tau_crys;    // (natom, 3) atomic positions in crystal coords
+    int* n0_shifts;        // (natom * nfft_loc, 3) single WS_1 shift n_0(ia, r)
+    ELPH_float* tau_crys;  // (natom, 3) atomic positions in crystal coords
     ELPH_float lat_vecs[9];  // primitive lattice vectors (columns a1, a2, a3)
     ND_int* cand_offsets;    // (nRpts + 1) CSR offsets per R_s
     ND_int* cand_vecs;       // (n_cands, 3) integer vectors R_s + T'
