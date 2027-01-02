@@ -300,47 +300,27 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
         error_msg("Building KD Tree for primitive Wigner seitz cell failed.");
     }
 
-    const double* lat = ws->lat_vecs;
-    double blat[9];
-    blat[0] = lat[4] * lat[8] - lat[7] * lat[5];
-    blat[3] = lat[7] * lat[2] - lat[1] * lat[8];
-    blat[6] = lat[1] * lat[5] - lat[4] * lat[2];
-    blat[1] = lat[5] * lat[6] - lat[8] * lat[3];
-    blat[4] = lat[8] * lat[0] - lat[2] * lat[6];
-    blat[7] = lat[2] * lat[3] - lat[5] * lat[0];
-    blat[2] = lat[3] * lat[7] - lat[6] * lat[4];
-    blat[5] = lat[6] * lat[1] - lat[0] * lat[7];
-    blat[8] = lat[0] * lat[4] - lat[3] * lat[1];
-    const double det = lat[0] * blat[0] + lat[3] * blat[3] + lat[6] * blat[6];
-    if (fabs(det) < 1e-6)
-    {
-        error_msg("Singular lattice vectors in build_dvscf_ws_table.");
-    }
-    const double inv_det = 1.0 / det;
+    const ELPH_float* lat = ws->lat_vecs;
+    ELPH_float blat[9];
+    reciprocal_vecs(lat_vecs, blat);
     for (ND_int xi = 0; xi < 9; ++xi)
     {
-        blat[xi] *= inv_det;
+        blat[xi] /= (2 * ELPH_PI);
     }
 
-    double* tau_crys = malloc(3 * natom * sizeof(*tau_crys));
+    ELPH_float* tau_crys = malloc(3 * natom * sizeof(*tau_crys));
     CHECK_ALLOC(tau_crys);
     for (ND_int ia = 0; ia < natom; ++ia)
     {
-        const ELPH_float* pos = atomic_pos + 3 * ia;
-        tau_crys[3 * ia + 0] =
-            blat[0] * pos[0] + blat[3] * pos[1] + blat[6] * pos[2];
-        tau_crys[3 * ia + 1] =
-            blat[1] * pos[0] + blat[4] * pos[1] + blat[7] * pos[2];
-        tau_crys[3 * ia + 2] =
-            blat[2] * pos[0] + blat[5] * pos[1] + blat[8] * pos[2];
+        MatVec3f(blat, atomic_pos + 3 * ia, true, tau_crys + 3 * ia);
     }
 
     const ND_int nfft_loc = fft_dims[0] * fft_dims[1] * nfftz_loc;
     const ND_int FFTyz = fft_dims[1] * nfftz_loc;
     const ND_int n_entries = natom * nfft_loc;
-    const double inv_fx = 1.0 / fft_dims[0];
-    const double inv_fy = 1.0 / fft_dims[1];
-    const double inv_fz = 1.0 / fft_dims[2];
+    const ELPH_float inv_fx = 1.0 / fft_dims[0];
+    const ELPH_float inv_fy = 1.0 / fft_dims[1];
+    const ELPH_float inv_fz = 1.0 / fft_dims[2];
 
     int* n0_buf = NULL;
     if (n_entries > 0)
@@ -355,7 +335,7 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
 
     for (ND_int ia = 0; ia < natom; ++ia)
     {
-        const double* tc = tau_crys + 3 * ia;
+        const ELPH_float* tc = tau_crys + 3 * ia;
         for (ND_int ir = 0; ir < nfft_loc; ++ir)
         {
             const ND_int entry = ia * nfft_loc + ir;
@@ -363,51 +343,41 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
             const ND_int iy = (ir % FFTyz) / nfftz_loc;
             const ND_int iz = nfftz_loc_shift + (ir % FFTyz) % nfftz_loc;
 
-            double diff_crys[3];
+            ELPH_float diff_crys[3];
             diff_crys[0] = ix * inv_fx - tc[0];
             diff_crys[1] = iy * inv_fy - tc[1];
             diff_crys[2] = iz * inv_fz - tc[2];
 
-            double base_n[3], frac_crys[3];
+            ELPH_float base_n[3], frac_crys[3];
             for (ND_int d = 0; d < 3; ++d)
             {
                 base_n[d] = floor(diff_crys[d]);
                 frac_crys[d] = diff_crys[d] - base_n[d];
             }
 
-            double query_pnt[3];
-            query_pnt[0] = ws->lat_vecs[0] * frac_crys[0] +
-                           ws->lat_vecs[1] * frac_crys[1] +
-                           ws->lat_vecs[2] * frac_crys[2];
-            query_pnt[1] = ws->lat_vecs[3] * frac_crys[0] +
-                           ws->lat_vecs[4] * frac_crys[1] +
-                           ws->lat_vecs[5] * frac_crys[2];
-            query_pnt[2] = ws->lat_vecs[6] * frac_crys[0] +
-                           ws->lat_vecs[7] * frac_crys[1] +
-                           ws->lat_vecs[8] * frac_crys[2];
+            ELPH_float q_f[3];
+            MatVec3f(lat, frac_crys, false, q_f);
+            double query_pnt[3] = {q_f[0], q_f[1], q_f[2]};
 
             if (!kd_nearest(tree, query_pnt, nearest_pos, NULL))
             {
                 error_msg("Nearest neighbor search failed.");
             }
 
-            double tmp_out[3];
-            tmp_out[0] = blat[0] * nearest_pos[0] + blat[3] * nearest_pos[1] +
-                         blat[6] * nearest_pos[2];
-            tmp_out[1] = blat[1] * nearest_pos[0] + blat[4] * nearest_pos[1] +
-                         blat[7] * nearest_pos[2];
-            tmp_out[2] = blat[2] * nearest_pos[0] + blat[5] * nearest_pos[1] +
-                         blat[8] * nearest_pos[2];
+            ELPH_float near_f[3] = {nearest_pos[0], nearest_pos[1],
+                                    nearest_pos[2]};
+            ELPH_float tmp_out[3];
+            MatVec3f(blat, near_f, true, tmp_out);
 
             for (ND_int d = 0; d < 3; ++d)
             {
-                double n_frac = rint(tmp_out[d]);
+                ELPH_float n_frac = rint(tmp_out[d]);
                 if (fabs(tmp_out[d] - n_frac) > 1e-3)
                 {
                     error_msg(
                         "Something wrong with kdtree. not a lattice vector.");
                 }
-                double n_tot = base_n[d] + n_frac;
+                ELPH_float n_tot = base_n[d] + n_frac;
                 if (fabs(n_tot) > INT_MAX / 2)
                 {
                     error_msg("WS1 shift integer overflow.");
@@ -442,9 +412,9 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
     // Small safety margin for floating-point rounding in exact candidate filter
     for (ND_int d = 0; d < 3; ++d)
     {
-        dr_max[d] = dr_max[d] * (1.0 + 1e-6) + 1e-7;
+        dr_max[d] = dr_max[d] * (1.0 + 1e-4) + 1e-5;
     }
-    R_ws1 = R_ws1 * (1.0 + 1e-6) + 1e-7;
+    R_ws1 = R_ws1 * (1.0 + 1e-4) + 1e-5;
 
     // Step 2: Build O(N_R) candidate list per R_s
     const ND_int qx = qgrid[0];
@@ -458,19 +428,20 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
     ND_int cand_cap = MAX(nRpts * 4, 16);
     ND_int* cand_vecs = malloc(3 * cand_cap * sizeof(*cand_vecs));
     CHECK_ALLOC(cand_vecs);
-    double* cand_cart = malloc(3 * cand_cap * sizeof(*cand_cart));
+    ELPH_float* cand_cart = malloc(3 * cand_cap * sizeof(*cand_cart));
     CHECK_ALLOC(cand_cart);
 
     ND_int n_cands = 0;
     ND_int max_cands = 0;
 
+    const double rel_tol = 1e-5;
+    const double abs_tol = fabs(eps);
+
     double B_norm[3];
     for (ND_int d = 0; d < 3; ++d)
     {
-        const double bx = blat[0 * 3 + d];
-        const double by = blat[1 * 3 + d];
-        const double bz = blat[2 * 3 + d];
-        B_norm[d] = sqrt(bx * bx + by * by + bz * bz) * (1.0 + 1e-6) / qgrid[d];
+        const ELPH_float bcol[3] = {blat[d], blat[3 + d], blat[6 + d]};
+        B_norm[d] = sqrt(dot3_macro(bcol, bcol)) * (1.0 + 1e-4) / qgrid[d];
     }
 
     for (ND_int i = 0; i < nRpts; ++i)
@@ -494,16 +465,16 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
                 for (ND_int mz = -1; mz <= 1; ++mz)
                 {
                     const ND_int vz = Rz + mz * qz;
-                    const double cx = lat[0] * vx + lat[1] * vy + lat[2] * vz;
-                    const double cy = lat[3] * vx + lat[4] * vy + lat[5] * vz;
-                    const double cz = lat[6] * vx + lat[7] * vy + lat[8] * vz;
-                    const double v2 = cx * cx + cy * cy + cz * cz;
+                    const ELPH_float vvec[3] = {vx, vy, vz};
+                    ELPH_float cvec[3];
+                    MatVec3f(lat, vvec, false, cvec);
+                    const double v2 = dot3_macro(cvec, cvec);
                     if (v2 < v0_2)
                     {
                         v0_2 = v2;
-                        v0[0] = cx;
-                        v0[1] = cy;
-                        v0[2] = cz;
+                        v0[0] = cvec[0];
+                        v0[1] = cvec[1];
+                        v0[2] = cvec[2];
                     }
                 }
             }
@@ -517,8 +488,8 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
             for (ND_int d = 0; d < 3; ++d)
             {
                 const double half = B_norm[d] * R0;
-                m0_lo[d] = (ND_int)floor(center[d] - half - 1e-9);
-                m0_hi[d] = (ND_int)ceil(center[d] + half + 1e-9);
+                m0_lo[d] = (ND_int)floor(center[d] - half - 1e-5);
+                m0_hi[d] = (ND_int)ceil(center[d] + half + 1e-5);
                 if (m0_lo[d] < -1 || m0_hi[d] > 1)
                 {
                     need_expand = true;
@@ -535,19 +506,16 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
                         for (ND_int mz = m0_lo[2]; mz <= m0_hi[2]; ++mz)
                         {
                             const ND_int vz = Rz + mz * qz;
-                            const double cx =
-                                lat[0] * vx + lat[1] * vy + lat[2] * vz;
-                            const double cy =
-                                lat[3] * vx + lat[4] * vy + lat[5] * vz;
-                            const double cz =
-                                lat[6] * vx + lat[7] * vy + lat[8] * vz;
-                            const double v2 = cx * cx + cy * cy + cz * cz;
+                            const ELPH_float vvec[3] = {vx, vy, vz};
+                            ELPH_float cvec[3];
+                            MatVec3f(lat, vvec, false, cvec);
+                            const double v2 = dot3_macro(cvec, cvec);
                             if (v2 < v0_2)
                             {
                                 v0_2 = v2;
-                                v0[0] = cx;
-                                v0[1] = cy;
-                                v0[2] = cz;
+                                v0[0] = cvec[0];
+                                v0[1] = cvec[1];
+                                v0[2] = cvec[2];
                             }
                         }
                     }
@@ -556,9 +524,9 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
         }
 
         const double v0_norm = sqrt(v0_2);
-        const double t_max = fabs(eps) * (v0_norm + R_ws1) + 1e-8;
-        const double rhs =
-            2.0 * t_max * (v0_norm + R_ws1) + t_max * t_max + 1e-12;
+        const double t_max = rel_tol * (v0_norm + R_ws1) + abs_tol;
+        const double rhs = 2.0 * t_max * (v0_norm + R_ws1) + t_max * t_max +
+                           1e-6 * (v0_2 + 1.0) + 1e-12;
         const double R_max =
             R_ws1 + sqrt((v0_norm + R_ws1) * (v0_norm + R_ws1) + rhs);
 
@@ -566,8 +534,8 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
         for (ND_int d = 0; d < 3; ++d)
         {
             const double half = B_norm[d] * R_max;
-            m_lo[d] = (ND_int)floor(center[d] - half - 1e-9);
-            m_hi[d] = (ND_int)ceil(center[d] + half + 1e-9);
+            m_lo[d] = (ND_int)floor(center[d] - half - 1e-5);
+            m_hi[d] = (ND_int)ceil(center[d] + half + 1e-5);
         }
 
         // Keep every v = R_s + T' that can tie or beat v_0 for any valid
@@ -582,14 +550,14 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
                 for (ND_int mz = m_lo[2]; mz <= m_hi[2]; ++mz)
                 {
                     const ND_int vz = Rz + mz * qz;
-                    const double cx = lat[0] * vx + lat[1] * vy + lat[2] * vz;
-                    const double cy = lat[3] * vx + lat[4] * vy + lat[5] * vz;
-                    const double cz = lat[6] * vx + lat[7] * vy + lat[8] * vz;
-                    const double v2 = cx * cx + cy * cy + cz * cz;
+                    const ELPH_float vvec[3] = {vx, vy, vz};
+                    ELPH_float cvec[3];
+                    MatVec3f(lat, vvec, false, cvec);
+                    const double v2 = dot3_macro(cvec, cvec);
 
-                    const double ux = cx - v0[0];
-                    const double uy = cy - v0[1];
-                    const double uz = cz - v0[2];
+                    const double ux = (double)cvec[0] - v0[0];
+                    const double uy = (double)cvec[1] - v0[1];
+                    const double uz = (double)cvec[2] - v0[2];
                     const double u_norm = sqrt(ux * ux + uy * uy + uz * uz);
                     const double s_box = dr_max[0] * fabs(ux) +
                                          dr_max[1] * fabs(uy) +
@@ -610,7 +578,7 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
                             }
                             CHECK_ALLOC(rv);
                             cand_vecs = rv;
-                            double* rc = realloc(
+                            ELPH_float* rc = realloc(
                                 cand_cart, 3 * cand_cap * sizeof(*cand_cart));
                             if (!rc)
                             {
@@ -622,9 +590,9 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
                         cand_vecs[3 * n_cands + 0] = vx;
                         cand_vecs[3 * n_cands + 1] = vy;
                         cand_vecs[3 * n_cands + 2] = vz;
-                        cand_cart[3 * n_cands + 0] = cx;
-                        cand_cart[3 * n_cands + 1] = cy;
-                        cand_cart[3 * n_cands + 2] = cz;
+                        cand_cart[3 * n_cands + 0] = cvec[0];
+                        cand_cart[3 * n_cands + 1] = cvec[1];
+                        cand_cart[3 * n_cands + 2] = cvec[2];
                         ++n_cands;
                         ++found_i;
                     }
@@ -649,7 +617,7 @@ void build_dvscf_ws_table(const ND_int* qgrid, const ND_int* fft_dims,
         {
             cand_vecs = rv;
         }
-        double* rc = realloc(cand_cart, 3 * n_cands * sizeof(*rc));
+        ELPH_float* rc = realloc(cand_cart, 3 * n_cands * sizeof(*rc));
         if (rc)
         {
             cand_cart = rc;

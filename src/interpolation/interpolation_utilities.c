@@ -186,15 +186,23 @@ void fft_R2q_dvscf(const ELPH_cmplx* dataR, const ELPH_float* qpt_crys,
     const ND_int Gridyz = qy * qz;
 
     const ND_int nfft_loc = fft_dims[0] * fft_dims[1] * nfftz_loc;
+    if (nfft_loc == 0)
+    {
+        ELPH_stop_clock("R2q dvscf invFFT");
+        return;
+    }
+
     const ND_int FFTyz = fft_dims[1] * nfftz_loc;
     const ND_int nmodes = 3 * natom;
     const ND_int nsets = nmag * nfft_loc;
 
-    const double inv_fx = 1.0 / fft_dims[0];
-    const double inv_fy = 1.0 / fft_dims[1];
-    const double inv_fz = 1.0 / fft_dims[2];
-    const double* lat = ws->lat_vecs;
+    const ELPH_float inv_fx = 1.0 / fft_dims[0];
+    const ELPH_float inv_fy = 1.0 / fft_dims[1];
+    const ELPH_float inv_fz = 1.0 / fft_dims[2];
+    const ELPH_float* lat = ws->lat_vecs;
     const double eps = ws->eps;
+    const double rel_tol = 1e-5;
+    const double abs_tol = fabs(eps);
 
     // set the output buffer to 0
     for (ND_int i = 0; i < nmodes * nsets; ++i)
@@ -220,7 +228,7 @@ void fft_R2q_dvscf(const ELPH_cmplx* dataR, const ELPH_float* qpt_crys,
     CHECK_ALLOC(eiqn_ia);
 
     // Reusable distance scratch buffer for border cells (ncand > 1)
-    double* d2_arr = NULL;
+    ELPH_float* d2_arr = NULL;
     if (ws->max_cands > 1)
     {
         d2_arr = malloc(ws->max_cands * sizeof(*d2_arr));
@@ -230,7 +238,7 @@ void fft_R2q_dvscf(const ELPH_cmplx* dataR, const ELPH_float* qpt_crys,
     for (ND_int ia = 0; ia < natom; ++ia)
     {
         const int* n0_ia = ws->n0_shifts + 3 * ia * nfft_loc;
-        const double* tc = ws->tau_crys + 3 * ia;
+        const ELPH_float* tc = ws->tau_crys + 3 * ia;
 
         for (ND_int ir = 0; ir < nfft_loc; ++ir)
         {
@@ -273,22 +281,19 @@ void fft_R2q_dvscf(const ELPH_cmplx* dataR, const ELPH_float* qpt_crys,
                     const ND_int r_iz =
                         nfftz_loc_shift + (ir % FFTyz) % nfftz_loc;
 
-                    const double f0 = r_ix * inv_fx - tc[0] - n0[0];
-                    const double f1 = r_iy * inv_fy - tc[1] - n0[1];
-                    const double f2 = r_iz * inv_fz - tc[2] - n0[2];
+                    const ELPH_float f[3] = {r_ix * inv_fx - tc[0] - n0[0],
+                                             r_iy * inv_fy - tc[1] - n0[1],
+                                             r_iz * inv_fz - tc[2] - n0[2]};
+                    ELPH_float dr[3];
+                    MatVec3f(lat, f, false, dr);
 
-                    const double dr0 = lat[0] * f0 + lat[1] * f1 + lat[2] * f2;
-                    const double dr1 = lat[3] * f0 + lat[4] * f1 + lat[5] * f2;
-                    const double dr2 = lat[6] * f0 + lat[7] * f1 + lat[8] * f2;
-
-                    double d2_min = DBL_MAX;
+                    ELPH_float d2_min = FLT_MAX;
                     for (ND_int c = c_start; c < c_end; ++c)
                     {
-                        const double* vc = ws->cand_cart + 3 * c;
-                        const double dx = dr0 - vc[0];
-                        const double dy = dr1 - vc[1];
-                        const double dz = dr2 - vc[2];
-                        const double d2 = dx * dx + dy * dy + dz * dz;
+                        const ELPH_float* vc = ws->cand_cart + 3 * c;
+                        const ELPH_float dvec[3] = {
+                            dr[0] - vc[0], dr[1] - vc[1], dr[2] - vc[2]};
+                        const ELPH_float d2 = dot3_macro(dvec, dvec);
                         d2_arr[c - c_start] = d2;
                         if (d2 < d2_min)
                         {
@@ -297,8 +302,12 @@ void fft_R2q_dvscf(const ELPH_cmplx* dataR, const ELPH_float* qpt_crys,
                     }
 
                     const double d_min = sqrt(d2_min);
-                    const double d_cut = d_min + fabs(eps * d_min + 1e-8);
-                    const double d2_cut = d_cut * d_cut;
+                    const double d_cut = d_min + rel_tol * d_min + abs_tol;
+                    double d2_cut = d_cut * d_cut;
+                    if (d2_cut < d2_min)
+                    {
+                        d2_cut = d2_min;
+                    }
 
                     ELPH_cmplx sum_P = 0.0;
                     ND_int degen = 0;
